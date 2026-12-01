@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Вход — RideGo</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="auth-page">
+        <div class="auth-card">
+            <div class="logo">🚕</div>
+            <h1>RideGo</h1>
+            <p class="subtitle">Войдите в аккаунт</p>
+
+            <div id="error" class="error" style="display:none;"></div>
+
+            <form id="loginForm">
+                <div class="form-group">
+                    <label for="username">Логин</label>
+                    <input type="text" id="username" required minlength="3" autocomplete="username" placeholder="Ваш логин">
+                </div>
+                <div class="form-group">
+                    <label for="password">Пароль</label>
+                    <input type="password" id="password" required minlength="4" autocomplete="current-password" placeholder="••••••••">
+                </div>
+                <button type="submit" class="btn btn-primary btn-block">Войти</button>
+            </form>
+
+            <div class="links">
+                Нет аккаунта? <a href="/register">Зарегистрироваться</a>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/common.js"></script>
+    <script>
+        (function() {
+            const token = getToken();
+            const role = getRole();
+            if (token && role) {
+                window.location.href = role === "driver" ? "/driver" : "/passenger";
+            }
+        })();
+
+        document.getElementById("loginForm").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const errorEl = document.getElementById("error");
+            errorEl.style.display = "none";
+
+            const username = document.getElementById("username").value.trim();
+            const password = document.getElementById("password").value;
+            const btn = e.target.querySelector("button");
+            btn.disabled = true;
+            btn.textContent = "Вход...";
+
+            try {
+                const data = await fetch("/api/login", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ username, password })
+                }).then(r => r.json().then(d => ({ ok: r.ok, data: d })));
+
+                if (!data.ok) {
+                    throw new Error(data.data.detail || "Ошибка входа");
+                }
+
+                saveAuth(data.data.access_token, data.data.role, data.data.username);
+                window.location.href = data.data.role === "driver" ? "/driver" : "/passenger";
+            } catch (err) {
+                errorEl.textContent = err.message;
+                errorEl.style.display = "block";
+                btn.disabled = false;
+                btn.textContent = "Войти";
+            }
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Водитель — RideGo</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <div class="logo-area">
+            <span class="icon">🚕</span>
+            <h1>RideGo · Водитель</h1>
+        </div>
+        <div class="user-info">
+            <span class="user-badge" id="usernameLabel"></span>
+            <button class="btn-logout" onclick="logout()">Выйти</button>
+        </div>
+    </header>
+
+    <div class="container">
+        <!-- Активная поездка -->
+        <div class="card" id="activeCard" style="display:none;">
+            <h2><span class="icon">🟢</span> Активная поездка</h2>
+            <div id="activeOrder"></div>
+        </div>
+
+        <!-- Открытые заказы -->
+        <div class="card">
+            <h2>
+                <span class="icon">📋</span> Открытые заказы
+                <span id="newBadge" class="badge" style="display:none;">новое</span>
+            </h2>
+            <div id="ordersList">
+                <div class="empty"><span class="icon">🔍</span>Загрузка...</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast"></div>
+
+    <script src="/static/js/common.js"></script>
+    <script>
+        if (!requireAuth("driver")) throw new Error("redirect");
+        document.getElementById("usernameLabel").textContent = getUsername();
+
+        let eventSource = null;
+        let myActiveOrderId = null;
+
+        async function loadOrders() {
+            try {
+                const orders = await api("/api/orders/open");
+                renderOrders(orders);
+            } catch (err) {
+                if (err.message !== "Unauthorized") showToast("Ошибка: " + err.message, "error");
+            }
+        }
+
+        function renderOrders(orders) {
+            const el = document.getElementById("ordersList");
+            if (!orders.length) {
+                el.innerHTML = '<div class="empty"><span class="icon">🔍</span>Нет открытых заказов</div>';
+                return;
+            }
+
+            el.innerHTML = orders.map(o => {
+                const myOffer = (o.offers || [])[0] || null;
+                const alreadyOffered = myOffer != null;
+
+                return `
+                <div class="order-item open" data-id="${o.id}">
+                    <div class="order-header">
+                        <span class="order-id">#${o.id}</span>
+                        <span class="status status-open">Открыт</span>
+                    </div>
+                    <div class="order-route">
+                        ${esc(o.from_location)} <span class="arrow">→</span> ${esc(o.to_location)}
+                    </div>
+                    <div class="order-meta">
+                        <span>💰 ${o.price} ₽</span>
+                        <span>👤 ${esc(o.passenger_username || "")}</span>
+                        <span>🕐 ${formatDate(o.created_at)}</span>
+                    </div>
+                    ${alreadyOffered ? `
+                        <div class="offer-item">
+                            <div class="offer-info">
+                                ✓ Вы откликнулись: <strong>${myOffer.price} ₽</strong>, подача ${myOffer.eta_minutes} мин
+                            </div>
+                        </div>
+                    ` : `
+                        <form onsubmit="submitOffer(event, ${o.id})" style="margin-top:12px;">
+                            <div class="form-row" style="align-items:flex-end;">
+                                <div class="form-group" style="margin:0;">
+                                    <label>Ваша цена (₽)</label>
+                                    <input type="number" name="price" required min="1" step="1" value="${o.price}">
+                                </div>
+                                <div class="form-group" style="margin:0;">
+                                    <label>Подача (мин)</label>
+                                    <input type="number" name="eta" required min="1" step="1" value="10">
+                                </div>
+                                <button type="submit" class="btn btn-primary btn-sm" style="margin-bottom:0;">Откликнуться</button>
+                            </div>
+                        </form>
+                    `}
+                </div>`;
+            }).join("");
+        }
+
+        function esc(s) {
+            const d = document.createElement("div");
+            d.textContent = s || "";
+            return d.innerHTML;
+        }
+
+        async function submitOffer(e, orderId) {
+            e.preventDefault();
+            const form = e.target;
+            const price = parseFloat(form.price.value);
+            const eta_minutes = parseInt(form.eta.value);
+            const btn = form.querySelector("button");
+            btn.disabled = true;
+
+            try {
+                await api(`/api/orders/${orderId}/offer`, {
+                    method: "POST",
+                    body: JSON.stringify({ price, eta_minutes })
+                });
+                showToast("Отклик отправлен!", "success");
+                loadOrders();
+            } catch (err) {
+                showToast("Ошибка: " + err.message, "error");
+                btn.disabled = false;
+            }
+        }
+
+        async function completeOrder(orderId) {
+            if (!confirm("Завершить поездку #" + orderId + "?")) return;
+            try {
+                await api(`/api/orders/${orderId}/complete`, { method: "POST" });
+                showToast("Поездка завершена!", "success");
+                myActiveOrderId = null;
+                document.getElementById("activeCard").style.display = "none";
+                loadOrders();
+            } catch (err) {
+                showToast("Ошибка: " + err.message, "error");
+            }
+        }
+
+        function showActiveOrder(data) {
+            myActiveOrderId = data.order_id;
+            const card = document.getElementById("activeCard");
+            const el = document.getElementById("activeOrder");
+            card.style.display = "block";
+            el.innerHTML = `
+                <div class="order-item accepted active-ride">
+                    <div class="order-header">
+                        <span class="order-id">#${data.order_id}</span>
+                        <span class="status status-accepted">В пути</span>
+                    </div>
+                    <div class="order-route">
+                        ${esc(data.from_location)} <span class="arrow">→</span> ${esc(data.to_location)}
+                    </div>
+                    <div class="order-meta">
+                        <span>💰 ${data.price} ₽</span>
+                    </div>
+                    <button class="btn btn-success" onclick="completeOrder(${data.order_id})" style="margin-top:8px;">
+                        ✓ Завершить поездку
+                    </button>
+                </div>
+            `;
+        }
+
+        function connectSSE() {
+            const token = getToken();
+            if (eventSource) eventSource.close();
+            eventSource = new EventSource(`/api/sse/driver?token=${encodeURIComponent(token)}`);
+
+            eventSource.addEventListener("connected", () => console.log("SSE ok"));
+            eventSource.addEventListener("new_order", (e) => {
+                const data = JSON.parse(e.data);
+                showToast(`Новый заказ #${data.id}: ${data.from_location} → ${data.to_location}`, "success");
+                document.getElementById("newBadge").style.display = "inline";
+                loadOrders();
+            });
+            eventSource.addEventListener("order_closed", () => loadOrders());
+            eventSource.addEventListener("offer_selected", (e) => {
+                const data = JSON.parse(e.data);
+                showToast(`Вас выбрали на заказ #${data.order_id}!`, "success");
+                showActiveOrder(data);
+                loadOrders();
+            });
+            eventSource.addEventListener("order_taken", (e) => {
+                const data = JSON.parse(e.data);
+                showToast(`Заказ #${data.order_id} занят`, "error");
+                loadOrders();
+            });
+            eventSource.addEventListener("ping", () => {});
+            eventSource.onerror = () => {
+                eventSource.close();
+                setTimeout(connectSSE, 3000);
+            };
+        }
+
+        loadOrders();
+        connectSSE();
+        window.addEventListener("beforeunload", () => { if (eventSource) eventSource.close(); });
+    </script>
+</body>
+</html>

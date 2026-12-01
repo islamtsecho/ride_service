@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Пассажир — RideGo</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header>
+        <div class="logo-area">
+            <span class="icon">🚕</span>
+            <h1>RideGo · Пассажир</h1>
+        </div>
+        <div class="user-info">
+            <span class="user-badge" id="usernameLabel"></span>
+            <button class="btn-logout" onclick="logout()">Выйти</button>
+        </div>
+    </header>
+
+    <div class="container">
+        <!-- Создание заказа -->
+        <div class="card">
+            <h2><span class="icon">📍</span> Новый заказ</h2>
+            <form id="orderForm">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="from">Откуда</label>
+                        <input type="text" id="from" required placeholder="ул. Ленина, 10">
+                    </div>
+                    <div class="form-group">
+                        <label for="to">Куда</label>
+                        <input type="text" id="to" required placeholder="Вокзал">
+                    </div>
+                </div>
+                <div class="form-group" style="max-width:200px;">
+                    <label for="price">Цена (₽)</label>
+                    <input type="number" id="price" required min="1" step="1" placeholder="300">
+                </div>
+                <button type="submit" class="btn btn-primary">Создать заказ</button>
+            </form>
+        </div>
+
+        <!-- Мои заказы -->
+        <div class="card">
+            <h2><span class="icon">📋</span> Мои заказы</h2>
+            <div id="ordersList">
+                <div class="empty"><span class="icon">📭</span>Загрузка...</div>
+            </div>
+        </div>
+    </div>
+
+    <div id="toast"></div>
+
+    <script src="/static/js/common.js"></script>
+    <script>
+        if (!requireAuth("passenger")) throw new Error("redirect");
+        document.getElementById("usernameLabel").textContent = getUsername();
+
+        let eventSource = null;
+
+        async function loadOrders() {
+            try {
+                const orders = await api("/api/orders/my");
+                renderOrders(orders);
+            } catch (err) {
+                if (err.message !== "Unauthorized") showToast("Ошибка: " + err.message, "error");
+            }
+        }
+
+        function renderOrders(orders) {
+            const el = document.getElementById("ordersList");
+            if (!orders.length) {
+                el.innerHTML = '<div class="empty"><span class="icon">📭</span>У вас пока нет заказов</div>';
+                return;
+            }
+
+            el.innerHTML = orders.map(o => {
+                const offersHtml = (o.offers || []).map(off => `
+                    <div class="offer-item">
+                        <div class="offer-info">
+                            <strong>🚗 ${off.driver_username || "Водитель"}</strong><br>
+                            ${off.price} ₽ · подача ${off.eta_minutes} мин
+                        </div>
+                        ${o.status === "open" ? `
+                        <div class="offer-actions">
+                            <button class="btn btn-success btn-sm" onclick="selectOffer(${o.id}, ${off.id})">Выбрать</button>
+                        </div>` : (o.selected_offer_id === off.id ? '<span style="color:var(--success);font-size:0.85rem;">✓ Выбран</span>' : "")}
+                    </div>
+                `).join("");
+
+                return `
+                <div class="order-item ${o.status}" data-id="${o.id}">
+                    <div class="order-header">
+                        <span class="order-id">#${o.id}</span>
+                        <span class="status status-${o.status}">${statusLabel(o.status)}</span>
+                    </div>
+                    <div class="order-route">
+                        ${esc(o.from_location)} <span class="arrow">→</span> ${esc(o.to_location)}
+                    </div>
+                    <div class="order-meta">
+                        <span>💰 ${o.price} ₽</span>
+                        <span>🕐 ${formatDate(o.created_at)}</span>
+                    </div>
+                    ${o.status === "open" ? `
+                        <button class="btn btn-danger btn-sm" onclick="cancelOrder(${o.id})">Отменить</button>
+                    ` : ""}
+                    ${offersHtml ? `<div style="margin-top:12px;"><div style="font-size:0.85rem;color:var(--text-muted);margin-bottom:4px;">Отклики (${o.offers.length}):</div>${offersHtml}</div>` : (o.status === "open" ? '<div style="margin-top:10px;font-size:0.85rem;color:var(--text-dim);">Ожидаем отклики водителей...</div>' : "")}
+                </div>`;
+            }).join("");
+        }
+
+        function esc(s) {
+            const d = document.createElement("div");
+            d.textContent = s;
+            return d.innerHTML;
+        }
+
+        document.getElementById("orderForm").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const from_location = document.getElementById("from").value.trim();
+            const to_location = document.getElementById("to").value.trim();
+            const price = parseFloat(document.getElementById("price").value);
+            const btn = e.target.querySelector("button");
+            btn.disabled = true;
+
+            try {
+                await api("/api/orders", {
+                    method: "POST",
+                    body: JSON.stringify({ from_location, to_location, price })
+                });
+                document.getElementById("orderForm").reset();
+                showToast("Заказ создан!", "success");
+                loadOrders();
+            } catch (err) {
+                showToast("Ошибка: " + err.message, "error");
+            }
+            btn.disabled = false;
+        });
+
+        async function cancelOrder(orderId) {
+            if (!confirm("Отменить заказ #" + orderId + "?")) return;
+            try {
+                await api(`/api/orders/${orderId}/cancel`, { method: "POST" });
+                showToast("Заказ отменён", "success");
+                loadOrders();
+            } catch (err) {
+                showToast("Ошибка: " + err.message, "error");
+            }
+        }
+
+        async function selectOffer(orderId, offerId) {
+            if (!confirm("Выбрать этого водителя?")) return;
+            try {
+                await api(`/api/orders/${orderId}/select/${offerId}`, { method: "POST" });
+                showToast("Водитель выбран!", "success");
+                loadOrders();
+            } catch (err) {
+                showToast("Ошибка: " + err.message, "error");
+            }
+        }
+
+        function connectSSE() {
+            const token = getToken();
+            if (eventSource) eventSource.close();
+            eventSource = new EventSource(`/api/sse/passenger?token=${encodeURIComponent(token)}`);
+
+            eventSource.addEventListener("connected", () => console.log("SSE ok"));
+            eventSource.addEventListener("new_offer", (e) => {
+                const data = JSON.parse(e.data);
+                showToast(`Новый отклик от ${data.driver_username}: ${data.price} ₽`, "success");
+                loadOrders();
+            });
+            eventSource.addEventListener("order_completed", (e) => {
+                const data = JSON.parse(e.data);
+                showToast(`Поездка #${data.order_id} завершена`, "success");
+                loadOrders();
+            });
+            eventSource.addEventListener("ping", () => {});
+            eventSource.onerror = () => {
+                eventSource.close();
+                setTimeout(connectSSE, 3000);
+            };
+        }
+
+        loadOrders();
+        connectSSE();
+        window.addEventListener("beforeunload", () => { if (eventSource) eventSource.close(); });
+    </script>
+</body>
+</html>
